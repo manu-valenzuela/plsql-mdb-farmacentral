@@ -521,9 +521,13 @@ db.alertas_inventario.insertMany([
 ]);
 
 // Verificación de la carga. Esperado según Oracle: 10 sucursales, 30 empleados, 45 medicamentos y 45 lotes.
+use("farmaCentral");
 db.sucursales.countDocuments();
+use("farmaCentral");
 db.empleados.countDocuments();
+use("farmaCentral");
 db.medicamentos.countDocuments();
+use("farmaCentral");
 db.lotes_stock.countDocuments();
 
 
@@ -534,6 +538,7 @@ db.lotes_stock.countDocuments();
 // Lotes vencidos (fecha de vencimiento anterior al 28-11-2026) en todas las farmacias.
 // Resultado: 3 lotes (Paracetamol en Central Santiago, Amoxicilina en La Florida
 // y Loratadina de prueba en Central Santiago).
+use("farmaCentral");
 db.lotes_stock.find(
   { fecha_vencimiento: { $lt: new Date("2026-11-28") }, "sucursal.tipo": "Farmacia" },
   { "sucursal.nombre": 1, "medicamento.nombre": 1, cantidad: 1, fecha_vencimiento: 1 }
@@ -541,6 +546,7 @@ db.lotes_stock.find(
 
 // Stock crítico: medicamentos con 15 unidades vigentes o menos por farmacia
 // (GROUP BY sucursal, medicamento HAVING SUM(cantidad) <= 15). Resultado: 18 casos.
+use("farmaCentral");
 db.lotes_stock.aggregate([
   { $match: { fecha_vencimiento: { $gte: new Date("2026-11-28") }, "sucursal.tipo": "Farmacia" } },
   { $group: { _id: { sucursal: "$sucursal", medicamento: "$medicamento.nombre" }, total: { $sum: "$cantidad" } } },
@@ -550,6 +556,7 @@ db.lotes_stock.aggregate([
 
 // Validación antes de registrar: alertas que YA están pendientes, para no duplicarlas.
 // Resultado: las 3 alertas de Oracle cubren 3 de los 18 casos (Aspirina, Diclofenaco y Loratadina).
+use("farmaCentral");
 db.alertas_inventario.find({ estado: "pendiente" }, { "sucursal.nombre": 1, "medicamento.nombre": 1 });
 
 
@@ -557,7 +564,7 @@ db.alertas_inventario.find({ estado: "pendiente" }, { "sucursal.nombre": 1, "med
 // 3. CREATE: registro de las alertas encontradas
 // =====================================================================
 // 3 alertas de vencimiento + 15 de stock crítico (los otros 3 casos ya tenían alerta).
-
+use("farmaCentral");
 db.alertas_inventario.insertMany([
   // Vencidos
   { tipo: "VENCIDO", sucursal: { _id: 1001, nombre: "Farmacia Central Santiago" }, medicamento: { _id: 100001, nombre: "Paracetamol 500mg" }, id_lote: 900000000000001, cantidad: 5, fecha_registro: new Date("2026-11-28"), estado: "pendiente" },
@@ -582,6 +589,7 @@ db.alertas_inventario.insertMany([
 ]);
 
 // Verificación: 21 alertas pendientes (3 de Oracle + 18 nuevas).
+use("farmaCentral");
 db.alertas_inventario.countDocuments({ estado: "pendiente" });
 
 
@@ -591,6 +599,7 @@ db.alertas_inventario.countDocuments({ estado: "pendiente" });
 // Caso: Metamizol 500mg tiene 7 unidades en Farmacia Central Santiago (lote ...033).
 
 // Validación (READ): bodega con al menos 50 unidades vigentes. Resultado: lote ...034 de Bodega Central Nos (200 un.).
+use("farmaCentral");
 db.lotes_stock.find(
   { "medicamento._id": 100017, "sucursal.tipo": "Bodega", cantidad: { $gte: 50 }, fecha_vencimiento: { $gte: new Date("2026-11-28") } },
   { "sucursal.nombre": 1, cantidad: 1 }
@@ -598,12 +607,15 @@ db.lotes_stock.find(
 
 // Descuenta 50 unidades de la bodega. El filtro cantidad >= 50 es la validación:
 // si no hubiera stock suficiente, matchedCount sería 0 y no se descontaría nada.
+use("farmaCentral");
 db.lotes_stock.updateOne({ _id: 900000000000034, cantidad: { $gte: 50 } }, { $inc: { cantidad: -50 } });
 
 // Suma las 50 unidades al lote de la farmacia (7 -> 57).
+use("farmaCentral");
 db.lotes_stock.updateOne({ _id: 900000000000033 }, { $inc: { cantidad: 50 } });
 
 // La alerta queda atendida, con el registro de la acción.
+use("farmaCentral");
 db.alertas_inventario.updateOne(
   { tipo: "STOCK_CRITICO", "sucursal._id": 1001, "medicamento._id": 100017, estado: "pendiente" },
   { $set: { estado: "atendida", accion: "Reposición de 50 un. desde Bodega Central Nos", fecha_atencion: new Date("2026-11-28") } }
@@ -616,20 +628,25 @@ db.alertas_inventario.updateOne(
 // Caso: el lote ...045 (Loratadina de prueba, vencido el 23-11-2026) se retira de la farmacia.
 
 // Validación (READ): ninguna venta debe usar el lote (en Oracle lo impedía la clave foránea). Resultado: 0.
+use("farmaCentral");
 db.ventas.countDocuments({ "detalle.id_lote": 900000000000045 });
 
 // Elimina el lote. El filtro de fecha es la validación: solo se elimina si está vencido.
+use("farmaCentral");
 db.lotes_stock.deleteOne({ _id: 900000000000045, fecha_vencimiento: { $lt: new Date("2026-11-28") } });
 
 // Su alerta de vencimiento queda atendida.
+use("farmaCentral");
 db.alertas_inventario.updateOne(
   { tipo: "VENCIDO", id_lote: 900000000000045 },
   { $set: { estado: "atendida", accion: "Lote retirado y eliminado", fecha_atencion: new Date("2026-11-28") } }
 );
 
 // Elimina las alertas atendidas (Metamizol y Loratadina). Resultado: deletedCount 2.
+use("farmaCentral");
 db.alertas_inventario.deleteMany({ estado: "atendida" });
 
 // Estado final: 19 alertas pendientes y 44 lotes.
+use("farmaCentral");
 db.alertas_inventario.countDocuments({ estado: "pendiente" });
 db.lotes_stock.countDocuments();
