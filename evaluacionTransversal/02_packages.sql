@@ -25,9 +25,9 @@
     * Oracle es la fuente de verdad: ventas FEFO, descuentos, stock, triggers y claves foráneas. También detecta las alertas.
     * MongoDB lleva el seguimiento de las alertas que Oracle exporta (ver farmaCentral.mongodb.js).
 
-* 3. TRIGGERS DE AUDITORÍA
-    * trg_audit_stock_fila: Audita automáticamente cada cambio de cantidad en la tabla 'lote_stock'.
-    * trg_audit_venta_sentencia: Registra la bitácora general de operaciones tras cada inserción en la tabla 'venta'.
+* 3. TRIGGERS DE AUDITORÍA Y CONTROL
+    * trg_audit_stock_fila (fila): Registra cada ingreso, cambio o retiro de un lote, con su motivo (VENTA o AJUSTE).
+    * trg_control_venta_sentencia (sentencia): Bloquea cualquier DELETE sobre 'venta' con RAISE_APPLICATION_ERROR.
     
 * 4. LLAMADAS
     * Llamadas de variados sabores.
@@ -43,6 +43,8 @@ CREATE OR REPLACE PACKAGE pkg_ventas_farmacia AS
 
     -- Variable global para almacenar el empleado actual de la transacción
     g_id_empleado_actual empleado.id_empleado%TYPE := NULL;
+    -- motivo del cambio de stock: la venta lo deja en VENTA y el trigger lo lee; si nadie lo llena, es un AJUSTE
+    g_motivo VARCHAR2(20) := NULL;
 
     -- Excepciones personalizadas expuestas
     e_stock_insuficiente EXCEPTION;
@@ -223,6 +225,7 @@ CREATE OR REPLACE PACKAGE BODY pkg_ventas_farmacia AS
 
         -- 5. Asignar empleado a variable global para auditores
         g_id_empleado_actual := p_id_empleado;
+        g_motivo             := 'VENTA';   -- así el trigger sabe que este descuento de stock es por una venta
 
         -- 6. Validar Stock Vigente
         IF NOT f_validar_stock_suficiente(p_id_sucursal, p_id_medicamento, p_cantidad) THEN
@@ -274,7 +277,7 @@ CREATE OR REPLACE PACKAGE BODY pkg_ventas_farmacia AS
 
             UPDATE lote_stock
             SET cantidad = cantidad - v_descuento_lote
-            WHERE CURRENT OF c_lotes_fefo;
+            WHERE id_lote = r_lote.id_lote;
 
             v_total_venta    := v_total_venta + v_reg_detalle.subtotal;
             v_cant_pendiente := v_cant_pendiente - v_descuento_lote;
@@ -296,41 +299,49 @@ CREATE OR REPLACE PACKAGE BODY pkg_ventas_farmacia AS
 
         -- 11. Liberar el empleado para que no quede asignado a cambios posteriores
         g_id_empleado_actual := NULL;
+        g_motivo             := NULL;      -- lo mismo con el motivo: el siguiente cambio no tiene por qué ser una venta
 
     EXCEPTION
         WHEN e_cantidad_invalida THEN
             ROLLBACK TO sp_inicio_venta;
             g_id_empleado_actual := NULL;
+            g_motivo             := NULL;
             DBMS_OUTPUT.PUT_LINE('Error de Negocio: La cantidad ingresada (' || p_cantidad || ') debe ser mayor a cero.');
 
         WHEN e_cliente_no_existe THEN
             ROLLBACK TO sp_inicio_venta;
             g_id_empleado_actual := NULL;
+            g_motivo             := NULL;
             DBMS_OUTPUT.PUT_LINE('Error de Negocio: El cliente ID ' || p_id_cliente || ' no está registrado.');
 
         WHEN e_sucursal_no_existe THEN
             ROLLBACK TO sp_inicio_venta;
             g_id_empleado_actual := NULL;
+            g_motivo             := NULL;
             DBMS_OUTPUT.PUT_LINE('Error de Negocio: La sucursal ID ' || p_id_sucursal || ' no existe.');
 
         WHEN e_empleado_no_existe THEN
             ROLLBACK TO sp_inicio_venta;
             g_id_empleado_actual := NULL;
+            g_motivo             := NULL;
             DBMS_OUTPUT.PUT_LINE('Error de Negocio: El empleado ID ' || p_id_empleado || ' no está registrado.');
 
         WHEN e_empleado_sucursal_invalida THEN
             ROLLBACK TO sp_inicio_venta;
             g_id_empleado_actual := NULL;
+            g_motivo             := NULL;
             DBMS_OUTPUT.PUT_LINE('Error de Venta ò.ó: El empleado ID ' || p_id_empleado || ' no pertenece a la sucursal ID ' || p_id_sucursal || '.');
 
         WHEN e_stock_insuficiente THEN
             ROLLBACK TO sp_inicio_venta;
             g_id_empleado_actual := NULL;
+            g_motivo             := NULL;
             DBMS_OUTPUT.PUT_LINE('Error de Venta ó.ò: Sin stock disponible para medicamento ID ' || p_id_medicamento);
 
         WHEN OTHERS THEN
             ROLLBACK TO sp_inicio_venta;
             g_id_empleado_actual := NULL;
+            g_motivo             := NULL;
             DBMS_OUTPUT.PUT_LINE('Error inesperado en el paquete: ' || SQLERRM);
     END p_procesar_venta;
 
@@ -766,19 +777,37 @@ CREATE OR REPLACE PACKAGE BODY pkg_inventario_precios AS
 END pkg_inventario_precios;
 /
 
--- 4. TRIGGERS DE AUDITORÍA (Implementan RECORD %ROWTYPE)
+-- 4. TRIGGERS DE AUDITORÍA Y CONTROL (Implementan RECORD %ROWTYPE)
 
--- Trigger 1 (A nivel de FILA): Audita cambios directos en lote_stock
+-- Trigger 1 (A nivel de FILA): audita todo lo que le pasa a un lote, no solo los cambios de cantidad
 CREATE OR REPLACE TRIGGER trg_audit_stock_fila
-AFTER UPDATE OF cantidad ON lote_stock
+AFTER INSERT OR UPDATE OF cantidad OR DELETE ON lote_stock   -- antes solo miraba UPDATE: una reposición con lote nuevo o un lote retirado no quedaban registrados
 FOR EACH ROW
 DECLARE
     v_reg_audit auditoria_stock%ROWTYPE;
 BEGIN
-    v_reg_audit.id_auditoria      := seq_id_auditoria.NEXTVAL;
-    v_reg_audit.id_lote           := :OLD.id_lote;
-    v_reg_audit.cantidad_anterior := :OLD.cantidad;
-    v_reg_audit.cantidad_nueva    := :NEW.cantidad;
+    v_reg_audit.id_auditoria := seq_id_auditoria.NEXTVAL;
+
+    -- con :OLD y :NEW se sabe qué pasó: en un INSERT no hay :OLD y en un DELETE no hay :NEW
+    IF :OLD.id_lote IS NULL THEN
+        v_reg_audit.tipo_movimiento   := 'INGRESO';           -- llega un lote nuevo, por ejemplo una reposición desde bodega
+        v_reg_audit.id_lote           := :NEW.id_lote;        -- en un INSERT no hay :OLD, el lote recién existe
+        v_reg_audit.cantidad_anterior := 0;
+        v_reg_audit.cantidad_nueva    := :NEW.cantidad;
+    ELSIF :NEW.id_lote IS NOT NULL THEN
+        v_reg_audit.tipo_movimiento   := 'CAMBIO';            -- una venta o un ajuste cambió la cantidad
+        v_reg_audit.id_lote           := :OLD.id_lote;
+        v_reg_audit.cantidad_anterior := :OLD.cantidad;
+        v_reg_audit.cantidad_nueva    := :NEW.cantidad;
+    ELSE
+        v_reg_audit.tipo_movimiento   := 'RETIRO';            -- el lote se sacó del inventario, por ejemplo por vencido
+        v_reg_audit.id_lote           := :OLD.id_lote;        -- en un DELETE no hay :NEW, el lote ya no está
+        v_reg_audit.cantidad_anterior := :OLD.cantidad;
+        v_reg_audit.cantidad_nueva    := 0;
+    END IF;
+
+    -- si el cambio no viene de p_procesar_venta, el motivo queda como AJUSTE y el empleado queda vacío
+    v_reg_audit.motivo            := NVL(pkg_ventas_farmacia.g_motivo, 'AJUSTE');
     v_reg_audit.id_empleado       := pkg_ventas_farmacia.g_id_empleado_actual;
     v_reg_audit.fecha_operacion   := SYSDATE;
 
@@ -786,18 +815,13 @@ BEGIN
 END;
 /
 
--- Trigger 2 (A nivel de SENTENCIA): Audita inserciones en venta
-CREATE OR REPLACE TRIGGER trg_audit_venta_sentencia
-AFTER INSERT ON venta
-DECLARE
-    v_reg_log auditoria_operaciones%ROWTYPE;
+-- Trigger 2 (A nivel de SENTENCIA): las ventas no se borran
+CREATE OR REPLACE TRIGGER trg_control_venta_sentencia
+BEFORE DELETE ON venta   -- antes registraba cada INSERT en venta, pero eso ya lo dice la propia tabla venta y no sabía qué venta era
 BEGIN
-    v_reg_log.id_log      := seq_id_log.NEXTVAL;
-    v_reg_log.operacion   := 'Registro de transacción de venta en tabla VENTA';
-    v_reg_log.id_empleado := pkg_ventas_farmacia.g_id_empleado_actual;
-    v_reg_log.fecha       := SYSDATE;
-
-    INSERT INTO auditoria_operaciones VALUES v_reg_log;
+    -- es de sentencia porque la regla no depende de las filas: se bloquea el DELETE completo, borre una venta o cien
+    -- una venta con su detalle y su auditoría es historia del negocio: si hay un error, se corrige con otra operación, no borrando
+    RAISE_APPLICATION_ERROR(-20001, 'Las ventas no se eliminan: corrija la venta con otra operación.');
 END;
 /
 
@@ -887,11 +911,22 @@ BEGIN
 END;
 /
 
+-- Llamada 5: Triggers. Movimientos de stock que no vienen de una venta
+-- Reposición manual: llega un lote nuevo de Metamizol desde Bodega Central Nos (el trigger lo anota como INGRESO / AJUSTE)
+INSERT INTO lote_stock VALUES (900000000000046, 100017, 1001, 50, TRUNC(SYSDATE), DATE '2027-09-01');
+-- La bodega descuenta esas 50 unidades de su lote (CAMBIO / AJUSTE, sin empleado porque no es una venta)
+UPDATE lote_stock SET cantidad = cantidad - 50 WHERE id_lote = 900000000000034;
+-- Se retira el lote vencido de prueba (RETIRO / AJUSTE); su historial queda aunque el lote ya no exista
+DELETE FROM lote_stock WHERE id_lote = 900000000000045;
+
+-- Llamada 6: Trigger de sentencia. Intentar borrar una venta: debe fallar con ORA-20001 y la venta sigue ahí
+DELETE FROM venta WHERE id_venta = 500001;
+
 -- Consultas de verificación de datos guardados
 SELECT * FROM venta ORDER BY id_venta DESC;
 SELECT * FROM detalle_venta ORDER BY id_venta DESC;
 -- Para revisar el stock actual
 SELECT * FROM lote_stock;
--- Revisa cambios en niveles de stock con ventas (Triggers)
+-- Revisa los movimientos de stock, por venta o por ajuste (Triggers)
 SELECT * FROM auditoria_stock ORDER BY id_auditoria DESC;
 SELECT * FROM auditoria_operaciones ORDER BY id_log DESC;

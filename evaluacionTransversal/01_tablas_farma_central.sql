@@ -247,20 +247,21 @@ CREATE TABLE alerta_inventario (
     CONSTRAINT fk_alerta_med FOREIGN KEY (id_medicamento)
         REFERENCES medicamento(id_medicamento),
     CONSTRAINT fk_alerta_lote FOREIGN KEY (id_lote)
-        REFERENCES lote_stock(id_lote),
+        REFERENCES lote_stock(id_lote) ON DELETE SET NULL,   -- si se retira el lote vencido, la alerta se queda y solo pierde el enlace
     CONSTRAINT ck_alerta_tipo CHECK (tipo IN ('VENCIDO', 'STOCK_CRITICO'))
 );
 
 -- Tabla 18: Auditoría stock, registra cambios de stock
 CREATE TABLE auditoria_stock (
     id_auditoria NUMBER(15) PRIMARY KEY,
-    id_lote NUMBER(15) NOT NULL,
-    cantidad_anterior NUMBER(5) NOT NULL,
-    cantidad_nueva NUMBER(5) NOT NULL,
+    id_lote NUMBER(15) NOT NULL,         -- sin FK a lote_stock: si el lote se retira, su historial tiene que seguir acá
+    tipo_movimiento VARCHAR2(10) NOT NULL, -- INGRESO, CAMBIO o RETIRO, según lo que le pasó al lote
+    motivo VARCHAR2(20) NOT NULL,        -- VENTA si lo hizo p_procesar_venta; si no, AJUSTE
+    cantidad_anterior NUMBER(5) NOT NULL, -- en un ingreso es 0, porque antes no había nada
+    cantidad_nueva NUMBER(5) NOT NULL,   -- en un retiro es 0, porque el lote ya no está
     id_empleado NUMBER(6), -- NULL cuando el cambio no viene de una venta (ej.: reposición)
     fecha_operacion DATE NOT NULL,
-    CONSTRAINT fk_audit_lote FOREIGN KEY (id_lote)
-        REFERENCES lote_stock(id_lote),
+    CONSTRAINT ck_audit_tipo CHECK (tipo_movimiento IN ('INGRESO', 'CAMBIO', 'RETIRO')),
     CONSTRAINT fk_auditoria_stock_empleado FOREIGN KEY (id_empleado)
         REFERENCES empleado(id_empleado)
 );

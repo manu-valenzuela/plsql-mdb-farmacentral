@@ -73,6 +73,7 @@ Cambios principales en Oracle:
 2. La venta usa SAVEPOINT y bloquea los lotes con FOR UPDATE. La auditoría ya no falla cuando el cambio de stock no viene de una venta.
 3. Una función privada evita alertas repetidas en el mismo día. Se agregó una función sin parámetros (f_contar_lotes_vencidos).
 4. p_exportar_alertas_mongo imprime las alertas del día como un insertMany listo para MongoDB.
+5. El trigger de fila audita si un lote entra, cambia o se retira, y si fue por una venta o un ajuste. El de sentencia impide borrar ventas.
 
 En MongoDB hay dos colecciones: alertas_inventario, con su historial embebido, y solicitudes_reposicion, la cola de trabajo de cada bodega.
 1. CREATE: carga de las alertas exportadas y registro de solicitudes de reposición.
