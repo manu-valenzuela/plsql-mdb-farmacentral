@@ -1,7 +1,7 @@
 # FARMA CENTRAL: plsql-mdb-farmacentral
 
 Trabajo grupal de Taller de Base de Datos (BDY1103, Duoc UC) sobre Farma Central, una cadena de farmacias que necesita controlar su inventario.
-El repositorio junta las tres evaluaciones parciales: un bloque anónimo PL/SQL, paquetes y triggers en Oracle, y la conversión de la base a MongoDB.
+El repositorio junta las tres evaluaciones parciales (un bloque anónimo PL/SQL, paquetes y triggers en Oracle, y la conversión de la base a MongoDB) y la evaluación final transversal, que integra Oracle y MongoDB.
 Es un respaldo del trabajo realizado: las contribuciones de los integrantes no son rastreables de acuerdo al historial de este repositorio.
 
 ## INTEGRANTES
@@ -23,10 +23,16 @@ plsql-mdb-farmacentral/
 ├── packages-triggers/                  : Evaluación 2. Paquetes y triggers en Oracle.
 │   ├── 01_tablas_farma_central.sql     : Crea secuencias y tablas (19) e inserta todos los datos.
 │   └── 02_packages.sql                 : Paquetes de ventas e inventario, triggers de auditoría y llamadas de prueba.
-└── noRelacional-mongodb/               : Evaluación 3. La misma base en MongoDB.
-    ├── farmaCentral.mongodb.js         : Carga todos los datos y demuestra el CRUD de alertas de inventario.
-    ├── informe_farmaCentral.docx       : Informe de la evaluación (también en .pdf).
-    └── presentacion_farmaCentral.pptx  : Diapositivas con notas para presentar.
+├── noRelacional-mongodb/               : Evaluación 3. La misma base en MongoDB.
+│   ├── farmaCentral.mongodb.js         : Carga todos los datos y demuestra el CRUD de alertas de inventario.
+│   ├── informe_farmaCentral.docx       : Informe de la evaluación (también en .pdf).
+│   └── presentacion_farmaCentral.pptx  : Diapositivas con notas para presentar.
+└── evaluacionTransversal/              : Evaluación final transversal. Oracle y MongoDB trabajando juntos.
+    ├── 01_tablas_farma_central.sql     : Secuencias, tablas (19) y datos, con las mejoras de esta entrega.
+    ├── 02_packages.sql                 : Paquetes corregidos, exportación de alertas a MongoDB, triggers y llamadas de prueba.
+    ├── farmaCentral.mongodb.js         : Alertas exportadas por Oracle y CRUD del seguimiento de alertas.
+    ├── informe_farmaCentral_ET.docx    : Informe de la evaluación (también en .pdf).
+    └── presentacion_farmaCentral_ET.pptx : Diapositivas con notas para la defensa.
 ````
 
 ## RESUMEN POR CARPETA
@@ -57,6 +63,25 @@ El CRUD imita una parte del paquete de inventario, el ciclo de una alerta:
 Solo se usan operaciones de MongoDB. Las validaciones se hacen con una consulta previa o con el filtro de la misma operación.
 Las búsquedas usan una fecha fija (28-11-2026) para que el resultado sea siempre el mismo.
 
+### evaluacionTransversal
+Se parte de packages-triggers con sus errores corregidos, y cada motor queda a cargo de una parte del negocio:
+- Oracle es la fuente de verdad: ventas con FEFO, descuento por lote, stock, auditoría y detección de alertas.
+- MongoDB lleva el seguimiento de las alertas: qué bodega repone y cuándo se recibe. Nunca modifica stock.
+
+Cambios principales en Oracle:
+1. El descuento se calcula para cada lote vendido, con una sola función pública que guarda la regla.
+2. La venta usa SAVEPOINT y bloquea los lotes con FOR UPDATE. La auditoría ya no falla cuando el cambio de stock no viene de una venta.
+3. Una función privada evita alertas repetidas en el mismo día. Se agregó una función sin parámetros (f_contar_lotes_vencidos).
+4. p_exportar_alertas_mongo imprime las alertas del día como un insertMany listo para MongoDB.
+
+En MongoDB hay dos colecciones: alertas_inventario, con su historial embebido, y solicitudes_reposicion, la cola de trabajo de cada bodega.
+1. CREATE: carga de las alertas exportadas y registro de solicitudes de reposición.
+2. READ: alertas pendientes, resumen por sucursal, bodegas que pueden reponer ($unwind) y cola de la bodega ($lookup).
+3. UPDATE: el estado cambia con $set y cada paso se agrega al historial con $push.
+4. DELETE: la solicitud recibida sale de la cola; su información queda en el historial de la alerta.
+
+El informe y la presentación tienen espacios marcados para las capturas de evidencia, con lo que debe mostrar cada una.
+
 ## INSTRUCCIONES
 
 ### bloqueAnonimo
@@ -74,3 +99,8 @@ Las búsquedas usan una fecha fija (28-11-2026) para que el resultado sea siempr
   1. Abrir farmaCentral.mongodb.js en VS Code con la extensión MongoDB for VS Code y conectarse al cluster.
   2. Ejecutar con `Run` (Playground). El script borra y vuelve a crear la base `farmaCentral`, así que se puede repetir desde cero.
   3. Para ver el resultado de un paso, seleccionar el comando y ejecutar solo la selección.
+
+### evaluacionTransversal
+  1. Usar la misma conexión `farma_central` y ejecutar 01_tablas_farma_central.sql y luego 02_packages.sql.
+  2. La llamada 2.1 de 02_packages.sql imprime el insertMany de las alertas del día. Los datos de prueba dependen de SYSDATE, así que cambia según el día.
+  3. Abrir farmaCentral.mongodb.js en VS Code y ejecutar con `Run`. El script trae la exportación del 14-12-2026; para usar una nueva, reemplazar el insertMany de la sección 1.
