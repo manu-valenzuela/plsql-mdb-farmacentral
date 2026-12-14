@@ -81,7 +81,7 @@ En MongoDB hay dos colecciones: alertas_inventario, con su historial embebido, y
 3. UPDATE: el estado cambia con $set y cada paso se agrega al historial con $push.
 4. DELETE: la solicitud recibida sale de la cola; su información queda en el historial de la alerta.
 
-El informe y la presentación tienen espacios marcados para las capturas de evidencia, con lo que debe mostrar cada una.
+Los resultados de Oracle dependen del día de ejecución, porque los datos de prueba usan SYSDATE. Los de MongoDB no, porque el script trae una exportación guardada.
 
 ## INSTRUCCIONES
 
