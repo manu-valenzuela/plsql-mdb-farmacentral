@@ -1,0 +1,217 @@
+Repaso de la evaluación parcial tres. Farma Central en MongoDB.
+
+Este es un repaso del informe y del código de la tercera evaluación de Taller de Base de Datos. Está escrito para escucharse. Los nombres de comandos y operadores se dicen tal como se escriben en el código, y los símbolos se explican con palabras.
+
+El repaso tiene diez partes. Uno, el negocio y el problema. Dos, el punto de partida en Oracle. Tres, las diferencias entre bases relacionales y no relacionales. Cuatro, los tipos de bases NoSQL y por qué elegimos la documental. Cinco, cómo se convirtió el SQL en documentos. Seis, la estructura del script. Siete, el CRUD paso a paso. Ocho, un glosario de las operaciones de MongoDB que usamos. Nueve, los resultados y los desafíos. Y diez, preguntas de repaso con sus respuestas.
+
+
+Parte uno. El negocio y el problema.
+
+Farma Central es una cadena de farmacias con ocho locales y dos bodegas en la Región Metropolitana. Su problema principal es el control del inventario.
+
+Hay dos riesgos. El primero es el quiebre de stock: que una farmacia se quede sin un medicamento y no se entere a tiempo. El segundo son los lotes vencidos: productos que siguen en el estante después de su fecha de vencimiento. Los dos producen pérdidas, y el segundo además pone en riesgo a los pacientes.
+
+Los datos que se procesan son, sobre todo, los lotes de stock. Cada lote tiene una cantidad, una fecha de vencimiento, un medicamento y una sucursal. A partir de los lotes se genera la información que el negocio necesita: qué lotes están vencidos en cada farmacia, qué medicamentos tienen quince unidades o menos, desde qué bodega se puede reponer, y qué alertas están pendientes o ya fueron atendidas.
+
+
+Parte dos. El punto de partida en Oracle.
+
+En la segunda evaluación, la base de datos en Oracle quedó con diecinueve tablas. Entre ellas están región, comuna, sucursal, empleado, cliente, medicamento, lote de stock, venta, detalle de venta, envío de bodega y alerta de inventario. También hay tablas de catálogo, como tipo de sucursal, cargo, categoría de medicamento, tipo de receta y estado de envío. Y dos tablas de auditoría, que estaban vacías.
+
+Sobre esas tablas había dos paquetes PL/SQL. El paquete de ventas procesaba una venta: validaba al cliente, al empleado y la sucursal, revisaba el stock, aplicaba un descuento según los días que faltaban para el vencimiento, y descontaba las unidades desde el lote que vence primero. A esa regla se le llama FEFO, por First Expired, First Out: lo primero que vence es lo primero que sale. El paquete de inventario evaluaba las alertas de cada sucursal y generaba ofertas para los lotes próximos a vencer. Además había dos triggers de auditoría.
+
+En esta evaluación cargamos todos los datos en MongoDB, pero el CRUD imita solo una parte acotada: el procedimiento que evalúa las alertas de inventario. Ese procedimiento recorre las farmacias, busca los lotes vencidos y los medicamentos con stock vigente de quince unidades o menos, y registra una alerta por cada caso. Las bodegas no se evalúan.
+
+
+Parte tres. Relacional y no relacional.
+
+Una base de datos relacional, como Oracle, organiza los datos en tablas con filas y columnas. El esquema se define antes de cargar los datos. Las tablas se relacionan con claves foráneas y se consultan con SQL, usando JOIN para unir tablas. El motor hace cumplir las reglas: no deja guardar un valor nulo donde no corresponde, ni borrar una fila que otra tabla está usando. Sus ventajas son la integridad garantizada y la poca duplicación de datos. Su desventaja es que cambiar el esquema cuesta, y muchas consultas necesitan unir varias tablas.
+
+Una base no relacional, como MongoDB, guarda documentos parecidos a JSON, agrupados en colecciones. Un documento puede tener objetos y listas dentro. El esquema es flexible: dos documentos de la misma colección pueden tener campos distintos. Su ventaja es que lo que se lee junto se guarda junto, y se puede leer con una sola consulta. Su desventaja es que algunos datos se repiten, y la integridad entre colecciones la tiene que controlar quien opera la base, porque no hay claves foráneas.
+
+Cuándo conviene cada una. La relacional conviene cuando hay muchas entidades relacionadas, reglas estrictas y transacciones críticas, como en banca o contabilidad. La documental conviene cuando los datos se leen como una unidad, cuando la estructura cambia entre registros, o cuando hay que escalar a muchos servidores. En Farma Central, el inventario y las alertas calzan bien con documentos. Una futura contabilidad seguiría siendo mejor en relacional.
+
+
+Parte cuatro. Tipos de bases NoSQL y por qué elegimos la documental.
+
+Hay cuatro modelos NoSQL habituales. El de clave y valor guarda un valor asociado a una clave única; sirve para cachés y sesiones, pero no permite buscar por los campos del valor. El documental guarda documentos con campos, objetos y listas, y permite consultar por cualquier campo. El de familias de columnas está pensado para grandes volúmenes de escritura y series de tiempo. Y el de grafos guarda nodos y relaciones, y sirve para redes sociales y recomendaciones.
+
+Elegimos el documental, con MongoDB, por cuatro razones. Primera: si cada lote trae el nombre del medicamento y el tipo de su sucursal, una sola consulta sobre la colección de lotes encuentra los vencidos y el stock crítico de todas las farmacias, sin unir tablas. Segunda: datos como la dirección de una sucursal, el cargo de un empleado o el detalle de una venta siempre se leen con su entidad, así que se pueden guardar dentro de ella. Tercera: las alertas tienen campos distintos según su tipo y su estado, y el esquema flexible lo permite. Y cuarta: el agrupamiento con condición que hacía el paquete en SQL, el GROUP BY con HAVING, tiene una traducción directa en MongoDB con el pipeline de agregación.
+
+
+Parte cinco. Cómo se convirtió el SQL en documentos.
+
+La regla para convertir las tablas fue simple. Se embebe, es decir, se guarda dentro del documento, lo que se lee siempre junto con la entidad y casi no cambia. Y queda en su propia colección lo que cambia seguido o lo comparten varias entidades.
+
+Con esa regla, las diecisiete tablas que tenían datos quedaron en diez colecciones. Vamos una por una.
+
+La colección regiones junta dos tablas: región y comuna. Cada región es un documento, y sus comunas van dentro, en una lista. En Oracle, cada comuna apuntaba a su región con una clave foránea. Aquí la comuna simplemente vive dentro de su región.
+
+La colección catálogos junta cinco tablas pequeñas: tipo de sucursal, cargo, categoría de medicamento, tipo de receta y estado de envío. Hay un documento por catálogo, con todos sus valores en una lista. Se guardaron completas para no perder valores que ningún registro usa todavía, como varias categorías que no tienen medicamentos.
+
+La colección sucursales trae dentro el tipo de sucursal, que dice si es farmacia o bodega, y la dirección, con la calle, la comuna y la región.
+
+La colección empleados trae dentro el cargo y la dirección. La sucursal donde trabaja no va dentro: se guarda solo su identificador, como referencia.
+
+La colección clientes trae dentro la dirección.
+
+La colección medicamentos trae dentro la categoría y el tipo de receta.
+
+La colección lotes de stock es la más importante para el CRUD. Cada lote tiene su cantidad y sus fechas de ingreso y de vencimiento, y además trae dentro un resumen del medicamento y de la sucursal. Del medicamento guarda su identificador, su nombre y su categoría. De la sucursal guarda su identificador, su nombre y su tipo. A esto se le llama referencia extendida: se guarda el identificador para poder ir al documento completo, y además los datos estables que se necesitan para leer el lote sin consultar otra colección. El precio del medicamento no se copió, porque cambia, y habría que actualizarlo en cada lote.
+
+La colección ventas junta la venta con su detalle. En Oracle eran dos tablas, unidas por el número de venta. Aquí cada venta es un documento, y sus líneas de detalle van dentro, en una lista.
+
+La colección envíos de bodega junta el envío, su detalle y su estado.
+
+Y la colección alertas de inventario guarda cada alerta con un resumen de la sucursal y del medicamento, más campos nuevos que Oracle no tenía: el tipo de alerta, que puede ser vencido o stock crítico; la cantidad; y el estado, que puede ser pendiente o atendida. Cuando una alerta se atiende, se le agregan dos campos más: la acción realizada y la fecha de atención. Esto muestra el esquema flexible: no hubo que modificar ninguna estructura para agregarlos.
+
+Algunas decisiones más sobre la conversión.
+
+Los identificadores de Oracle se conservaron como identificador del documento, el campo que en MongoDB se llama guion bajo id. Así cada documento se puede rastrear hasta su fila original.
+
+Las tablas de auditoría no se migraron, porque estaban vacías y el CRUD de alertas no las usa. Las secuencias de Oracle tampoco, porque las alertas nuevas reciben un identificador automático de MongoDB.
+
+En los tipos de datos, los números de Oracle pasaron a números, los textos pasaron a textos, y las fechas pasaron al tipo fecha de MongoDB. Las fechas se escriben en el código con new Date y la fecha en formato año, mes y día, que es el formato internacional. Al lado de cada inserción, un comentario muestra la misma fecha en formato día, mes y año.
+
+Evaluamos guardar las fechas como texto en formato día, mes y año, pero lo descartamos. Un texto se compara letra por letra, de izquierda a derecha. Entonces el texto "uno de diciembre" escrito como cero uno guion doce quedaría antes que "veintitrés de noviembre", escrito como dos tres guion once, porque el cero va antes que el dos. Las búsquedas de vencidos darían resultados incorrectos.
+
+En Oracle, los lotes de prueba tenían fechas relativas al día de ejecución, calculadas como la fecha de hoy más o menos algunos días. En MongoDB se escribieron con fechas fijas, calculadas desde el veintiocho de noviembre de dos mil veintiséis. Todas las búsquedas usan esa misma fecha de referencia. Así la demostración siempre da el mismo resultado, sin importar el día en que se ejecute.
+
+Por último, cómo se generaron los datos. Escribir a mano cuarenta y cinco lotes, cuarenta y cinco medicamentos y treinta empleados habría sido lento y propenso a errores. Por eso un pequeño programa leyó los INSERT del script de Oracle y escribió los documentos equivalentes en el script de MongoDB, ya con los datos relacionados embebidos. Después se comprobó que los conteos coincidieran con Oracle.
+
+
+Parte seis. La estructura del script.
+
+Todo está en un solo archivo, llamado farmaCentral punto mongodb punto js. Se ejecuta en Visual Studio Code con la extensión de MongoDB, como un Playground. El script solo usa operaciones de MongoDB, sin estructuras de programación como condiciones o ciclos.
+
+La sección cero es la preparación. Tiene tres comandos. use, con el nombre farmaCentral, selecciona la base de datos; si no existe, se crea al insertar el primer documento. Luego dropDatabase borra la base completa, para que la demostración se pueda repetir desde cero. Y luego use otra vez, para volver a seleccionarla.
+
+En el script, el comando use también aparece antes de cada paso del CRUD. Así se puede seleccionar un paso suelto y ejecutarlo, y MongoDB sabe sobre qué base trabajar.
+
+La sección uno es la carga de datos. Hay un insertMany por colección. insertMany inserta varios documentos de una vez: recibe una lista de documentos y los guarda todos. Al final de la carga, cuatro countDocuments verifican la cantidad de sucursales, empleados, medicamentos y lotes. countDocuments cuenta los documentos de una colección, o los que cumplen un filtro.
+
+Las secciones dos a cinco son el CRUD. Siguen el orden en que ocurre el proceso en la farmacia: primero se busca el problema, después se registra, después se resuelve y al final se elimina lo que ya no corresponde. Por eso el orden es READ, CREATE, UPDATE y DELETE.
+
+
+Parte siete. El CRUD paso a paso.
+
+Antes de los pasos, una idea clave: cómo se valida sin programación. El paquete de Oracle validaba con condiciones y excepciones. Si algo fallaba, lanzaba un error y deshacía todo con ROLLBACK. Nuestro script no usa condiciones, así que valida de dos formas.
+
+La primera es con una consulta previa: un find o un countDocuments cuyo resultado se revisa antes de seguir. Por ejemplo, contar si un lote tiene ventas antes de borrarlo.
+
+La segunda es con el filtro de la misma operación. Un updateOne o un deleteOne siempre lleva un filtro que dice qué documento modificar. Si en ese filtro se pone la condición que debe cumplirse, y no se cumple, MongoDB no encuentra el documento y no cambia nada. Lo informa con un contador en cero: matchedCount, que dice cuántos documentos calzaron con el filtro, o deletedCount, que dice cuántos se borraron.
+
+Paso READ. Es la búsqueda general. No se recorre farmacia por farmacia, como hacía el paquete: se busca en todos los lotes de todas las farmacias a la vez.
+
+La primera consulta usa find sobre la colección de lotes. find busca los documentos que cumplen un filtro. El filtro tiene dos condiciones. La primera: que la fecha de vencimiento sea menor que el veintiocho de noviembre de dos mil veintiséis. Para eso se usa el operador lt, que viene de less than, menor que, y que en el código se escribe con un signo dólar delante. La segunda condición: que el tipo de la sucursal sea farmacia. Como el tipo de sucursal está embebido en el lote, se escribe sucursal punto tipo, entre comillas. A eso se le llama notación de punto: sirve para entrar a un campo que está dentro de otro.
+
+El find tiene además una proyección: un segundo objeto que dice qué campos mostrar. Se pide el nombre de la sucursal, el nombre del medicamento, la cantidad y la fecha de vencimiento, cada uno con un uno, que significa mostrar. El resultado son tres lotes vencidos: Paracetamol en Farmacia Central Santiago, Amoxicilina en Farmacia La Florida y la Loratadina de prueba, también en Central Santiago.
+
+La segunda consulta busca el stock crítico, y usa aggregate. aggregate procesa los documentos en etapas, como una cadena de montaje: cada etapa recibe el resultado de la anterior. A esa cadena se le llama pipeline. Esta tiene cuatro etapas.
+
+La etapa match filtra, igual que el filtro de un find. Aquí deja solo los lotes de farmacias que no estén vencidos, usando el operador gte, de greater than or equal, mayor o igual.
+
+La etapa group agrupa. Junta los lotes por sucursal y por medicamento, y con el operador sum suma sus cantidades en un campo llamado total. Es lo mismo que el GROUP BY con SUM de SQL.
+
+Luego viene una segunda etapa match, que deja solo los grupos cuyo total sea menor o igual a quince, con el operador lte. Esto equivale al HAVING de SQL: un filtro que se aplica después de agrupar.
+
+Y la etapa sort ordena el resultado por sucursal y por total, de menor a mayor.
+
+El resultado son dieciocho casos de stock crítico en las ocho farmacias.
+
+La tercera consulta es una validación. Un find busca las alertas con estado pendiente, para no registrar dos veces una alerta que ya existe. El resultado son las tres alertas que venían de Oracle. Esas tres cubren tres de los dieciocho casos: Aspirina en Peñalolén, Diclofenaco en Central Santiago y Loratadina en La Florida.
+
+Paso CREATE. Con lo que encontró la búsqueda se registran las alertas que corresponden. Un solo insertMany inserta dieciocho alertas: tres de vencimiento y quince de stock crítico. Los otros tres casos ya tenían alerta, así que no se repiten. Esto mejora al paquete de Oracle, que volvía a insertar las alertas cada vez que se ejecutaba. Después, un countDocuments confirma que hay veintiuna alertas pendientes: las tres de Oracle más las dieciocho nuevas.
+
+Paso UPDATE. Resuelve una alerta. El caso es el Metamizol, que tiene siete unidades en Farmacia Central Santiago.
+
+Primero, una validación con find: se busca una bodega que tenga al menos cincuenta unidades vigentes de Metamizol. El filtro usa el identificador del medicamento con notación de punto, el tipo de sucursal bodega, y el operador gte sobre la cantidad. El resultado es un lote de la Bodega Central Nos con doscientas unidades.
+
+Después vienen dos updateOne. updateOne modifica el primer documento que calza con el filtro. El primero descuenta cincuenta unidades del lote de la bodega, con el operador inc, de increment, que suma un valor a un campo; aquí suma menos cincuenta. Su filtro incluye la condición de que la cantidad sea mayor o igual a cincuenta. Esa es la validación de stock: si la bodega no tuviera suficiente, el filtro no calzaría, matchedCount sería cero y no se descontaría nada. El segundo updateOne suma cincuenta unidades al lote de la farmacia, también con inc. Así el lote de la farmacia pasa de siete a cincuenta y siete unidades.
+
+El tercer updateOne cierra la alerta. Usa el operador set, que asigna valores a campos. Cambia el estado a atendida y agrega dos campos nuevos: la acción, que dice reposición de cincuenta unidades desde Bodega Central Nos, y la fecha de atención.
+
+Los tres updateOne responden con matchedCount uno y modifiedCount uno. Es decir, cada uno encontró un documento y lo modificó.
+
+Paso DELETE. El caso es el lote de Loratadina de prueba, que venció el veintitrés de noviembre y se retira de la farmacia.
+
+Primero, una validación con countDocuments sobre la colección de ventas: se cuentan las ventas cuyo detalle use ese lote. Se escribe detalle punto id lote, con notación de punto, y MongoDB busca dentro de la lista de líneas de cada venta. En Oracle, la clave foránea impedía borrar un lote que tuviera ventas. En MongoDB no hay claves foráneas, así que se revisa antes. El resultado es cero: se puede eliminar.
+
+Luego deleteOne elimina el lote. deleteOne borra el primer documento que calza con el filtro. Su filtro repite la condición de que la fecha de vencimiento sea anterior al veintiocho de noviembre, con el operador lt. Así, solo se elimina si de verdad está vencido. Responde deletedCount uno.
+
+Después, un updateOne con set marca como atendida la alerta de ese lote, con la acción lote retirado y eliminado.
+
+Y al final, deleteMany elimina todas las alertas con estado atendida. deleteMany borra todos los documentos que calzan con el filtro. Responde deletedCount dos: la del Metamizol y la de la Loratadina.
+
+El estado final, comprobado con dos countDocuments, es de diecinueve alertas pendientes y cuarenta y cuatro lotes.
+
+
+Parte ocho. Glosario de las operaciones de MongoDB que usamos.
+
+Comandos de base de datos. use selecciona la base de datos con la que se trabaja. dropDatabase borra la base de datos seleccionada completa.
+
+Crear. insertMany inserta una lista de documentos en una colección. Si la colección no existe, la crea.
+
+Leer. find devuelve los documentos que cumplen un filtro; puede llevar un segundo argumento, la proyección, que dice qué campos mostrar. countDocuments cuenta cuántos documentos cumplen un filtro. aggregate procesa los documentos en etapas y permite agrupar, sumar, filtrar y ordenar.
+
+Actualizar. updateOne modifica el primer documento que cumple un filtro, y responde con matchedCount, los documentos que calzaron, y modifiedCount, los que se modificaron.
+
+Eliminar. deleteOne elimina el primer documento que cumple un filtro. deleteMany elimina todos los que lo cumplen. Ambos responden con deletedCount.
+
+Operadores de comparación. Todos se escriben con un signo dólar delante. lt es menor que. lte es menor o igual. gte es mayor o igual. En el script se usan para comparar fechas y cantidades.
+
+Operadores de actualización. set asigna un valor a un campo; si el campo no existe, lo crea. inc suma un valor a un campo numérico; con un número negativo, resta.
+
+Etapas de agregación. match filtra los documentos. group los agrupa por uno o más campos y permite calcular, por ejemplo, con sum, que suma valores. sort ordena el resultado: uno es de menor a mayor y menos uno de mayor a menor.
+
+Notación de punto. Sirve para entrar a un campo que está dentro de otro, como sucursal punto tipo o medicamento punto guion bajo id. También funciona dentro de listas, como detalle punto id lote en las ventas.
+
+Proyección. Es el segundo argumento de find. Un uno al lado de un campo significa mostrarlo.
+
+
+Parte nueve. Resultados y desafíos.
+
+Todos los resultados se comprobaron ejecutando el script en el Playground de Visual Studio Code, sobre el cluster de MongoDB Atlas. Las capturas están en el anexo B del informe. La carga coincidió con Oracle. La búsqueda encontró tres lotes vencidos y dieciocho casos de stock crítico. Se registraron dieciocho alertas nuevas. La reposición movió cincuenta unidades. Y la eliminación borró un lote y dos alertas atendidas, dejando diecinueve alertas pendientes y cuarenta y cuatro lotes.
+
+Los desafíos principales fueron cinco.
+
+Uno, validar sin claves foráneas ni excepciones. Lo resolvimos con consultas previas y con filtros dentro de cada operación. Pero hay un límite: como el script no usa lógica de programación, cada comando es independiente. Si una validación por filtro falla, el comando siguiente se ejecuta igual. En una aplicación real, esa decisión la tomaría el código, y las operaciones relacionadas irían juntas en una transacción.
+
+Dos, registrar los resultados de una búsqueda. Sin ciclos, las alertas encontradas se escriben en el insertMany a partir del resultado de la búsqueda, y hay que revisar a mano cuáles ya existen. Una mejora sería generarlas directamente desde el pipeline de agregación, con una etapa llamada merge.
+
+Tres, las fechas. Por eso usamos el tipo fecha y no texto, y una fecha fija de referencia.
+
+Cuatro, los datos duplicados por diseño. El nombre del medicamento y de la sucursal se repite en cada lote y en cada alerta. Si un medicamento cambiara de nombre, habría que actualizarlo en todos esos documentos con updateMany. Por eso solo se embebieron datos estables.
+
+Y cinco, la calidad de los datos heredados. Al migrar detectamos que una venta, la quinientos mil tres, usa lotes de otras sucursales. Oracle lo permitía, porque ninguna restricción relaciona la sucursal del lote con la de la venta. El dato se migró tal cual y quedó documentado.
+
+La conclusión del informe es que MongoDB resolvió el mismo problema con consultas más simples, porque una sola colección responde sin unir tablas. Como contrapartida, la integridad que Oracle garantizaba solo pasa a ser responsabilidad de quien opera la base. Para la gestión de alertas de Farma Central, el modelo documental es una buena opción. Las recomendaciones son automatizar las alertas con merge y con Atlas Triggers, agregar un índice único para impedir alertas duplicadas, agregar validación de esquema, y extender el CRUD a las ventas.
+
+
+Parte diez. Preguntas de repaso.
+
+Pregunta uno. ¿Qué parte de los paquetes de Oracle imita el CRUD? Respuesta: el procedimiento que evalúa las alertas de inventario, del paquete de inventario y precios. Busca lotes vencidos y medicamentos con quince unidades vigentes o menos en las farmacias, y registra una alerta por cada caso.
+
+Pregunta dos. ¿Cuál fue la regla para decidir qué se embebe? Respuesta: se embebe lo que se lee siempre con la entidad y casi no cambia. Queda en su propia colección lo que cambia seguido o se comparte.
+
+Pregunta tres. ¿Qué es una referencia extendida y dónde la usamos? Respuesta: es guardar el identificador de otro documento junto con algunos de sus datos estables. La usamos en los lotes, que traen el identificador, el nombre y la categoría del medicamento, y el identificador, el nombre y el tipo de la sucursal.
+
+Pregunta cuatro. ¿Por qué no se copió el precio en los lotes? Respuesta: porque el precio cambia, y habría que actualizarlo en cada lote.
+
+Pregunta cinco. ¿Por qué las fechas no se guardaron como texto en formato día, mes y año? Respuesta: porque un texto se compara letra por letra, y las búsquedas de vencidos con el operador lt darían resultados incorrectos.
+
+Pregunta seis. ¿Cuántas tablas y cuántas colecciones hay? Respuesta: Oracle tiene diecinueve tablas, diecisiete de ellas con datos. En MongoDB quedaron diez colecciones.
+
+Pregunta siete. ¿Qué equivale en MongoDB al GROUP BY con HAVING de SQL? Respuesta: en un aggregate, la etapa group con sum, seguida de una segunda etapa match que filtra el total.
+
+Pregunta ocho. ¿Cómo se valida sin programación? Respuesta: con una consulta previa cuyo resultado se revisa, y con la condición dentro del filtro de la misma operación. Si no se cumple, matchedCount o deletedCount quedan en cero y no cambia nada.
+
+Pregunta nueve. ¿Qué hace el operador inc y cómo se usó? Respuesta: suma un valor a un campo numérico. Se usó con menos cincuenta para descontar del lote de la bodega, y con cincuenta para sumar al lote de la farmacia.
+
+Pregunta diez. ¿Por qué se cuenta si un lote tiene ventas antes de borrarlo? Respuesta: porque MongoDB no tiene claves foráneas. En Oracle, la clave foránea impedía borrar un lote usado en una venta; en MongoDB, si no se revisa antes, la venta quedaría apuntando a un lote que ya no existe.
+
+Pregunta once. ¿Cuál es la diferencia entre deleteOne y deleteMany? Respuesta: deleteOne elimina el primer documento que cumple el filtro; deleteMany elimina todos los que lo cumplen.
+
+Pregunta doce. ¿Por qué se usó una fecha fija de referencia? Respuesta: porque en Oracle los lotes de prueba dependían de la fecha de ejecución. Con una fecha fija, el veintiocho de noviembre de dos mil veintiséis, la demostración siempre da el mismo resultado y coincide con el informe.
+
+Fin del repaso.
